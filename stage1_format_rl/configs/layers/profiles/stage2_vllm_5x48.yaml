@@ -1,0 +1,11 @@
+schema_version: toolweave.profile.v1
+mode: portable
+machine: ../../../../environment/machine.template.yaml
+experiment: ../experiment/stage2_base_progress.yaml
+assets: ../assets/stage2_training.yaml
+hardware: ../hardware/portable_5x48gb.yaml
+runtime: ../runtime/vllm_5x48_training.yaml
+output_bindings:
+  trainer.experiment_name: stage2_vllm_5x48
+  trainer.validation_data_dir: ${machine.outputs_root}/stage2_vllm_5x48/validation_outputs
+  trainer.default_local_dir: ${machine.outputs_root}/stage2_vllm_5x48/checkpoints

@@ -39,10 +39,10 @@ can attach to an existing single-node Ray runtime. Any learner assignment that
 spans nodes fails closed; no YAML flag can claim unimplemented multi-node
 support.
 
-## vLLM rollout on four 48 GiB GPUs
+## vLLM rollout on five 48 GiB GPUs
 
-`stage1_vllm_4x48.yaml`, `stage2_vllm_4x48.yaml`, and `stage3_vllm_4x48.yaml`
-use four colocated learner and rollout ranks on one node. Each GPU runs one
+`stage1_vllm_5x48.yaml`, `stage2_vllm_5x48.yaml`, and `stage3_vllm_5x48.yaml`
+use five colocated learner and rollout ranks on one node. Each GPU runs one
 TP=1 vLLM replica with the following scheduler limits.
 
 | Per-replica setting | Value |
@@ -52,7 +52,8 @@ TP=1 vLLM replica with the following scheduler limits.
 | `max_num_batched_tokens` | 18192 |
 | `gpu_memory_utilization` | 0.55 |
 
-All three profiles also enable these FSDP learner settings.
+The learner uses FSDP across five ranks with Ulysses SP set to 1. All three
+profiles also enable these learner settings.
 
 | Setting | Effective veRL field | Value |
 |---|---|:---:|
@@ -69,12 +70,16 @@ FSDP weight synchronization. Install vLLM 0.8.5.post1 in the learner environment
 with the CUDA/PyTorch build for the target GPUs. The trainer sets
 `VLLM_USE_V1=0` for its Ray workers. [vLLM 0.8.5.post1](https://github.com/vllm-project/vllm/releases/tag/v0.8.5.post1)
 
-BFCL feedback, reward scores and Stage 3 policy token spans pass through the
-existing multi-turn path. From the ToolWeave root, select the desired stage
-and resolve or launch it with the existing machine and asset paths.
+The multi-turn response budget covers sampled tokens, template delimiters and
+BFCL feedback. BFCL scores a complete retained action, including the action
+at the turn limit. The learner reuses the vLLM-sampled token IDs for its
+log-probabilities and masks delimiters and feedback out of the actor loss.
+
+From the ToolWeave root, select the desired stage and resolve or launch it
+with the existing machine and asset paths.
 
 ```bash
-profile=stage1_format_rl/configs/layers/profiles/stage3_vllm_4x48.yaml
+profile=stage1_format_rl/configs/layers/profiles/stage3_vllm_5x48.yaml
 python -m stage1_format_rl.infrastructure.cli --profile "$profile" resolve
 ALLOW_RODS_MATCHTIR_STAGE3_TRAINING=1 \
   python -m stage1_format_rl.infrastructure.cli --profile "$profile" launch --execute
@@ -82,7 +87,7 @@ ALLOW_RODS_MATCHTIR_STAGE3_TRAINING=1 \
 
 Each profile has its own checkpoint directory. The Stage 3 profile writes
 boundary seeds and reads validated candidates under
-`${TOOLWEAVE_ARTIFACTS_ROOT}/stage3_vllm_4x48_queues`. A separate synthesis
+`${TOOLWEAVE_ARTIFACTS_ROOT}/stage3_vllm_5x48_queues`. A separate synthesis
 process can use those queue paths.
 
 Historical monolithic YAML files under `stage1_format_rl/configs/` are retained

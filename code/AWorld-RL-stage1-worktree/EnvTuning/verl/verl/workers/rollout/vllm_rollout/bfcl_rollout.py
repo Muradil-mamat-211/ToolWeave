@@ -22,17 +22,22 @@ from vllm import SamplingParams
 from verl import DataProto
 from verl.utils.debug import GPUMemoryLogger
 from verl.workers.rollout.multi_turn import MultiTurnRolloutMixin
+from verl.workers.rollout.schemas import BASE_CHAT_HISTORY
 from verl.workers.rollout.vllm_rollout.vllm_rollout_spmd import vLLMRollout
 
 logger = logging.getLogger(__name__)
 
 
 class BFCLVLLMRollout(MultiTurnRolloutMixin, vLLMRollout):
+    _generation_context_reserve = 0
+
     def __init__(self, model_path, config, tokenizer, model_hf_config, **kwargs):
         if config.tensor_model_parallel_size != 1:
             raise ValueError("BFCL vLLM rollout requires tensor_model_parallel_size=1")
         if config.multi_turn.tool_config_path or not config.multi_turn.interaction_config_path:
             raise ValueError("BFCL vLLM rollout requires an interaction config and no native tool config")
+        if config.multi_turn.use_inference_chat_template:
+            raise ValueError("BFCL vLLM rollout requires use_inference_chat_template=false to preserve sampled token history")
         if kwargs.get("lora_kwargs"):
             raise ValueError("BFCL vLLM rollout requires a full-weight actor")
         if config.max_model_len is None:
@@ -41,6 +46,18 @@ class BFCLVLLMRollout(MultiTurnRolloutMixin, vLLMRollout):
 
         self.interaction = self._initialize_interaction(config)
         self.processing_class = tokenizer
+        # Identify the template's closing delimiter without re-encoding any
+        # sampled assistant content. It is only needed before another user turn.
+        probe = "Assistant message."
+        rendered = tokenizer.apply_chat_template(
+            [*BASE_CHAT_HISTORY, {"role": "assistant", "content": probe}],
+            tokenize=False,
+            add_generation_prompt=False,
+        )
+        _, marker, suffix = rendered.rpartition(probe)
+        if not marker:
+            raise ValueError("The BFCL vLLM chat template must render assistant message content")
+        self._assistant_suffix_ids = tokenizer.encode(suffix, add_special_tokens=False)
         self._tp_rank = 0
         self._tool_schemas = None
         self._tool_map = {}
@@ -76,7 +93,17 @@ class BFCLVLLMRollout(MultiTurnRolloutMixin, vLLMRollout):
                 )
                 if len(outputs) != len(batch):
                     raise RuntimeError("vLLM returned an unexpected number of BFCL completions")
-                completions = [output.outputs[0] for output in outputs]
+                completions = []
+                for (token_ids, _, _), output in zip(batch, outputs):
+                    if output.prompt_token_ids != token_ids:
+                        raise RuntimeError("vLLM generated from different prompt tokens than the learner trajectory")
+                    (completion,) = output.outputs
+                    completions.append({
+                        "text": completion.text,
+                        "token_ids": list(completion.token_ids),
+                        "assistant_suffix_ids": self._assistant_suffix_ids,
+                        "meta_info": {"finish_reason": {"type": completion.finish_reason}},
+                    })
             except Exception as exc:
                 for _, _, future in batch:
                     if not future.done():
@@ -84,22 +111,15 @@ class BFCLVLLMRollout(MultiTurnRolloutMixin, vLLMRollout):
                 return
             for (_, _, future), completion in zip(batch, completions):
                 if not future.done():
-                    future.set_result({
-                        "text": completion.text,
-                        "meta_info": {"finish_reason": {"type": completion.finish_reason}},
-                    })
+                    future.set_result(completion)
 
-        async def generate_turn(request, sampling_params, image_data=None):
-            if image_data is not None or request.multi_modal_data.get("video"):
-                raise ValueError("BFCL vLLM rollout expects text-only requests")
-            token_ids = request.get_generation_prompt_ids(self.processing_class)
-            max_tokens = min(self.config.response_length, self.config.max_model_len - len(token_ids) - 1)
+        async def generate_turn(prompt_ids, max_tokens, sampling_params, image_data=None):
             params = sampling_params.copy()
             params.pop("max_new_tokens", None)
             min_tokens = params.pop("min_new_tokens", params.get("min_tokens", 0))
             params.update(n=1, max_tokens=max_tokens, min_tokens=min(min_tokens, max_tokens), detokenize=True)
             future = loop.create_future()
-            pending.append((token_ids, SamplingParams(**params), future))
+            pending.append((prompt_ids.copy(), SamplingParams(**params), future))
             # Collect turns ready on the same event-loop iteration. vLLM schedules
             # the resulting requests under its per-replica token and sequence caps.
             if len(pending) == 1:
@@ -107,6 +127,8 @@ class BFCLVLLMRollout(MultiTurnRolloutMixin, vLLMRollout):
             return await future
 
         async def run_request(request):
+            if any(request.multi_modal_data.values()):
+                raise ValueError("BFCL vLLM rollout expects text-only requests")
             try:
                 return await self._async_rollout_a_request(
                     request, do_sample, is_validate, engine_call=generate_turn, **kwargs

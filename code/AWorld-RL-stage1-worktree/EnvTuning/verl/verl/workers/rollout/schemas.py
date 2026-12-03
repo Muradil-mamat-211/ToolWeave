@@ -19,7 +19,7 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Union
 
 import torch
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 from transformers import PreTrainedTokenizer, PreTrainedTokenizerFast, ProcessorMixin
 
 from verl.tools.schemas import OpenAIFunctionToolCall, OpenAIFunctionToolSchema
@@ -116,6 +116,8 @@ class AsyncRolloutRequest(BaseModel):
     generation_prompt_ids: List[int]
     base_conv_wo_gen_prompt_end_pos: int
     base_conv_with_gen_prompt_end_pos: int
+    _pending_generation_start: Optional[int] = PrivateAttr(default=None)
+    _pending_assistant_suffix: List[int] = PrivateAttr(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -206,9 +208,17 @@ class AsyncRolloutRequest(BaseModel):
         assert len(self.input_ids) == len(self.attention_mask) == len(self.position_ids) == len(self.loss_mask), f"""Request {self.request_id} has different length of {len(self.input_ids)=}, 
             {len(self.attention_mask)=}, {len(self.position_ids)=}, {len(self.loss_mask)=}"""
 
-    def get_generation_prompt_ids(self, processing_class: Union[PreTrainedTokenizer, PreTrainedTokenizerFast, ProcessorMixin]) -> list[int]:
+    @property
+    def remaining_response_tokens(self) -> int:
+        response_length = len(self.input_ids) - len(self.prompt_ids)
+        return min(self.max_response_len - response_length, self.max_model_len - len(self.input_ids))
+
+    def get_generation_prompt_ids(self, processing_class: Union[PreTrainedTokenizer, PreTrainedTokenizerFast, ProcessorMixin]) -> Optional[list[int]]:
         generation_prompt_ids = [] if self.input_ids[-len(self.generation_prompt_ids) :] == self.generation_prompt_ids else self.generation_prompt_ids
+        if len(generation_prompt_ids) >= self.remaining_response_tokens:
+            return None
         if generation_prompt_ids:
+            self._pending_generation_start = len(self.input_ids)
             self._update_input_ids(generation_prompt_ids, attention_mask=True, loss_mask=False)
 
         if self.use_inference_chat_template:
@@ -223,36 +233,59 @@ class AsyncRolloutRequest(BaseModel):
         self,
         processing_class: Union[PreTrainedTokenizer, PreTrainedTokenizerFast, ProcessorMixin],
         content: str,
-    ) -> None:
-        self.messages.append(Message(role="user", content=content))
-        messages = [*BASE_CHAT_HISTORY, self.messages[-1]]
+    ) -> bool:
+        message = Message(role="user", content=content)
+        messages = [*BASE_CHAT_HISTORY, message]
         tools = [tool.model_dump() for tool in self.tool_schemas] if self.tool_schemas else None
 
         # We don't need to pass multi_modal_data here because we don't have any multi-modal data from Engine Inference, it is pure text.
         content_ids = self._handle_apply_chat_template(processing_class, messages, multi_modal_data={}, tools=tools, add_generation_prompt=False, tokenize=True)[self.base_conv_wo_gen_prompt_end_pos :]
+        content_ids = self._pending_assistant_suffix + content_ids
+        # Keep feedback only when it can condition another assistant generation.
+        if len(content_ids) + len(self.generation_prompt_ids) >= self.remaining_response_tokens:
+            return False
+        self.messages.append(message)
         self._update_input_ids(content_ids, attention_mask=True, loss_mask=False)
+        self._pending_assistant_suffix = []
+        return True
 
     def add_assistant_message(
         self,
         processing_class: Union[PreTrainedTokenizer, PreTrainedTokenizerFast, ProcessorMixin],
         content: str,
         tool_calls: Optional[List[OpenAIFunctionToolCall]] = None,
-    ) -> None:
-        self.messages.append(Message(role="assistant", content=content, tool_calls=tool_calls))
+        *,
+        sampled_token_ids: Optional[List[int]] = None,
+        assistant_suffix_ids: Optional[List[int]] = None,
+    ) -> bool:
+        message = Message(role="assistant", content=content, tool_calls=tool_calls)
+        if sampled_token_ids is None:
+            messages = [*BASE_CHAT_HISTORY, message]
+            tools = [tool.model_dump() for tool in self.tool_schemas] if self.tool_schemas else None
+            content_ids = self._handle_apply_chat_template(processing_class, messages, multi_modal_data={}, tools=tools, add_generation_prompt=False, tokenize=True)[self.base_conv_with_gen_prompt_end_pos :]
+        else:
+            content_ids = sampled_token_ids
+        if not content_ids or len(content_ids) > self.remaining_response_tokens:
+            return False
 
-        messages = [*BASE_CHAT_HISTORY, self.messages[-1]]
-        tools = [tool.model_dump() for tool in self.tool_schemas] if self.tool_schemas else None
-
-        # We don't need to pass multi_modal_data here because we don't have any multi-modal data from Engine Inference, it is pure text.
-        content_ids = self._handle_apply_chat_template(processing_class, messages, multi_modal_data={}, tools=tools, add_generation_prompt=False, tokenize=True)[self.base_conv_with_gen_prompt_end_pos :]
+        self.messages.append(message)
         actor_token_start = len(self.input_ids)
         self._update_input_ids(content_ids, attention_mask=True, loss_mask=True)
+        self._pending_generation_start = None
+        self._pending_assistant_suffix = assistant_suffix_ids or []
+        # The model can sample the turn terminator itself. Only the missing
+        # delimiter tokens go into the following environment message.
+        for overlap in range(min(len(content_ids), len(self._pending_assistant_suffix)), 0, -1):
+            if content_ids[-overlap:] == self._pending_assistant_suffix[:overlap]:
+                self._pending_assistant_suffix = self._pending_assistant_suffix[overlap:]
+                break
         self.assistant_token_spans.append(
             {
                 "start": actor_token_start,
                 "end": len(self.input_ids),
             }
         )
+        return True
 
     def add_matchtir_policy_step(self, metadata: Dict[str, Any]) -> None:
         """Associate parser metadata with the most recent assistant token span."""
@@ -273,18 +306,21 @@ class AsyncRolloutRequest(BaseModel):
         step["rollout_offset"] = int(self.rollout_offset)
         self.matchtir_policy_steps.append(step)
 
-    def add_tool_response_messages(self, processing_class: Union[PreTrainedTokenizer, PreTrainedTokenizerFast, ProcessorMixin], contents: list[str]) -> None:
+    def add_tool_response_messages(self, processing_class: Union[PreTrainedTokenizer, PreTrainedTokenizerFast, ProcessorMixin], contents: list[str]) -> bool:
         if not contents:
-            return
+            return True
 
-        self.messages.extend([Message(role="tool", content=content) for content in contents])
-
-        messages = [*BASE_CHAT_HISTORY, *self.messages[-len(contents) :]]
+        tool_messages = [Message(role="tool", content=content) for content in contents]
+        messages = [*BASE_CHAT_HISTORY, *tool_messages]
         tools = [tool.model_dump() for tool in self.tool_schemas] if self.tool_schemas else None
 
         # Currently we don't support tool creates multi-modal data
         content_ids = self._handle_apply_chat_template(processing_class, messages, multi_modal_data={}, tools=tools, add_generation_prompt=False, tokenize=True)[self.base_conv_wo_gen_prompt_end_pos :]
+        if len(content_ids) + len(self.generation_prompt_ids) >= self.remaining_response_tokens:
+            return False
+        self.messages.extend(tool_messages)
         self._update_input_ids(content_ids, attention_mask=True, loss_mask=False)
+        return True
 
     def update_metrics(self, metrics: Any, tool_id: str) -> None:
         """
@@ -349,6 +385,20 @@ class AsyncRolloutRequest(BaseModel):
         reward_scores: Dict[str, List[float]],
         finish_reason_type: FinishReasonTypeEnum = FinishReasonTypeEnum.STOP,
     ) -> None:
+        if finish_reason_type not in (FinishReasonTypeEnum.STOP, FinishReasonTypeEnum.LENGTH):
+            raise ValueError(f"Unsupported finalize finish reason type: {finish_reason_type}")
+
+        # Roll back only a generation marker for which no action was retained.
+        if self._pending_generation_start is not None:
+            start = self._pending_generation_start
+            del self.input_ids[start:]
+            del self.attention_mask[start:]
+            del self.position_ids[start:]
+            del self.loss_mask[start:]
+            self._pending_generation_start = None
+
+        if self.remaining_response_tokens < 0:
+            raise ValueError(f"Request {self.request_id} exceeded its response or model context budget")
         self.state = AsyncRolloutRequestStateEnum.COMPLETED
         self.reward_scores = reward_scores
         if self.tokenization_sanity_check_mode != TokenizationSanityCheckModeEnum.OFF:
@@ -379,30 +429,10 @@ class AsyncRolloutRequest(BaseModel):
                     diff_details = "\n".join(diff_details_list)
                     logger.warning(f"Found differences:\n{diff_details}")
 
-        # In case we failed to generate the assistant message and the generation prompt ids were already added to input_ids, remove them from the end of input_ids
-        if self.input_ids[-len(self.generation_prompt_ids) :] == self.generation_prompt_ids:
-            self.input_ids = self.input_ids[: -len(self.generation_prompt_ids)]
-            self.attention_mask = self.attention_mask[: -len(self.generation_prompt_ids)]
-            self.position_ids = self.position_ids[: -len(self.generation_prompt_ids)]
-            self.loss_mask = self.loss_mask[: -len(self.generation_prompt_ids)]
-
         self.response_ids = self.input_ids[len(self.prompt_ids) :]
-        if finish_reason_type == FinishReasonTypeEnum.STOP:
-            pass
-        elif finish_reason_type == FinishReasonTypeEnum.LENGTH:
-            pass
-        else:
-            raise ValueError(f"Unsupported finalize finish reason type: {finish_reason_type}")
-        self.truncate_output_ids(processing_class)
-        assert len(self.input_ids) == len(self.attention_mask) == len(self.position_ids) == len(self.loss_mask), f"""Request {self.request_id} has different length of {len(self.input_ids)=}, 
-            {len(self.attention_mask)=}, {len(self.position_ids)=}, {len(self.loss_mask)=}"""
-
-    def truncate_output_ids(self, processing_class: Union[PreTrainedTokenizer, PreTrainedTokenizerFast, ProcessorMixin]) -> None:
-        self.input_ids = self.input_ids[: self.max_model_len]
-        self.attention_mask = self.attention_mask[: self.max_model_len]
-        self.position_ids = self.position_ids[: self.max_model_len]
-        self.loss_mask = self.loss_mask[: self.max_model_len]
-        self.response_ids = self.input_ids[len(self.prompt_ids) :][: self.max_response_len]
-        self.response_attention_mask = self.attention_mask[len(self.prompt_attention_mask) :][: self.max_response_len]
-        self.response_position_ids = self.position_ids[len(self.prompt_position_ids) :][: self.max_response_len]
-        self.response_loss_mask = self.loss_mask[len(self.prompt_loss_mask) :][: self.max_response_len]
+        self.response_attention_mask = self.attention_mask[len(self.prompt_attention_mask) :]
+        self.response_position_ids = self.position_ids[len(self.prompt_position_ids) :]
+        self.response_loss_mask = self.loss_mask[len(self.prompt_loss_mask) :]
+        assert len(self.input_ids) == len(self.attention_mask) == len(self.position_ids) == len(self.loss_mask), (
+            f"Request {self.request_id} has misaligned token and mask lengths"
+        )

@@ -78,7 +78,10 @@ class BFCLRewardManager:
             else:
                 reward = score
 
-            reward_tensor[i, valid_response_length - 1] = reward
+            reward_mask = data_item.batch.get("loss_mask", data_item.batch["attention_mask"])
+            reward_positions = reward_mask[prompt_length:prompt_length + valid_response_length].nonzero(as_tuple=True)[0]
+            if reward_positions.numel():
+                reward_tensor[i, reward_positions[-1]] = reward
 
             if data_source not in already_print_data_sources:
                 already_print_data_sources[data_source] = 0

@@ -731,11 +731,9 @@ class SGLangRollout(MultiTurnRolloutMixin, BaseRollout):
 
         return DataProto(batch=batch, non_tensor_batch=_non_tensor_batch)
 
-    async def _handle_engine_call(self, _req: AsyncRolloutRequest, sampling_params: dict, image_data: Optional[list[Any]] = None) -> dict:
-        generation_prompt_ids = _req.get_generation_prompt_ids(self.processing_class)
-        max_new_tokens = min(self.config.response_length, self.config.max_model_len - len(generation_prompt_ids) - 1)
+    async def _handle_engine_call(self, generation_prompt_ids: list[int], max_tokens: int, sampling_params: dict, image_data: Optional[list[Any]] = None) -> dict:
         kwargs = sampling_params.copy()
-        kwargs["max_new_tokens"] = max_new_tokens
+        kwargs["max_new_tokens"] = max_tokens
         kwargs["n"] = 1  # group size is supported in preprocess
         output = await self._engine.async_generate(
             input_ids=generation_prompt_ids,
@@ -822,7 +820,7 @@ class SGLangRollout(MultiTurnRolloutMixin, BaseRollout):
             reward_scores={},
             max_prompt_len=self.config.prompt_length,
             max_response_len=self.config.response_length,
-            max_model_len=min(self.config.max_model_len, self.config.prompt_length + self.config.response_length),
+            max_model_len=self.config.max_model_len,
             use_inference_chat_template=self.config.multi_turn.use_inference_chat_template,
             tokenization_sanity_check_mode=self.config.multi_turn.tokenization_sanity_check_mode,
             processing_class=self.processing_class,
@@ -835,7 +833,10 @@ class SGLangRollout(MultiTurnRolloutMixin, BaseRollout):
         for k, v in json_request.items():
             if k not in ["messages", "model", "tools"] and hasattr(temp_sampling_params, k):
                 valid_sampling_params[k] = v
-        output = await self._handle_engine_call(req, valid_sampling_params)
+        prompt_ids, max_tokens = self._prepare_generation(req)
+        if max_tokens <= 0:
+            raise ValueError("SGLang chat prompt leaves no room for generation")
+        output = await self._handle_engine_call(prompt_ids, max_tokens, valid_sampling_params)
         # it can be Dict or AsyncIterator[Dict]
         if isinstance(output, dict):
             outputs = [output]

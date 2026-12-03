@@ -48,6 +48,9 @@ def _pre_process_inputs(
 
 
 class MultiTurnRolloutMixin:
+    # SGLang needs one extra context slot for EOS. vLLM counts it in max_tokens.
+    _generation_context_reserve = 1
+
     def _multi_turn_sampling_defaults(self) -> dict:
         return self.sampling_params.copy()
 
@@ -60,6 +63,15 @@ class MultiTurnRolloutMixin:
         interaction_cls = getattr(import_module(module_name), class_name)
         return interaction_cls(config=OmegaConf.to_container(interaction_config.config, resolve=True))
 
+    def _prepare_generation(self, request: AsyncRolloutRequest) -> tuple[list[int], int]:
+        prompt_ids = request.get_generation_prompt_ids(self.processing_class)
+        if prompt_ids is None:
+            return [], 0
+        return prompt_ids, min(
+            request.remaining_response_tokens,
+            request.max_model_len - len(prompt_ids) - self._generation_context_reserve,
+        )
+
     async def _async_rollout_a_request(
         self,
         req: AsyncRolloutRequest,
@@ -71,7 +83,7 @@ class MultiTurnRolloutMixin:
     ) -> AsyncRolloutRequest:
         assert self._tp_rank == 0, "only the master process can call this function"
         _req = deepcopy(req)
-        finish_reason_type = None
+        finish_reason_type = FinishReasonTypeEnum.STOP
         engine_call = engine_call or self._handle_engine_call
 
         image_data = None
@@ -85,6 +97,8 @@ class MultiTurnRolloutMixin:
 
         current_turns = 0
         user_turns = 0
+        max_assistant_turns = self.config.multi_turn.max_assistant_turns
+        max_user_turns = self.config.multi_turn.max_user_turns
         user_turn_rewards = []
 
         # Create request-level sampling parameters
@@ -119,7 +133,7 @@ class MultiTurnRolloutMixin:
         # Update with any additional kwargs
         request_sampling_params.update(kwargs)
 
-        while current_turns < self.config.multi_turn.max_assistant_turns:
+        while True:
             if _req.state == AsyncRolloutRequestStateEnum.PENDING:
                 await self._handle_pending_state(_req)
                 _req.state = AsyncRolloutRequestStateEnum.RUNNING
@@ -136,73 +150,66 @@ class MultiTurnRolloutMixin:
                             for tool_call in parsed_tool_calls
                         ]
                     )
-                    _req.add_tool_response_messages(self.processing_class, [resp for resp, _, _ in tool_call_results])
                     for tool_call, (resp, reward, metrics) in zip(parsed_tool_calls, tool_call_results):
                         _req.update_metrics(metrics, tool_call.function.name)
-                    if len(_req.input_ids) >= self.config.max_model_len:
+                    if current_turns >= max_assistant_turns:
                         finish_reason_type = FinishReasonTypeEnum.STOP
+                        break
+                    if not _req.add_tool_response_messages(self.processing_class, [resp for resp, _, _ in tool_call_results]):
+                        finish_reason_type = FinishReasonTypeEnum.LENGTH
                         break
                     _req.state = AsyncRolloutRequestStateEnum.RUNNING
                 else:
                     raise ValueError(f"Unexpected tool calling last message state: {_req.messages[-1]}")
             elif _req.state == AsyncRolloutRequestStateEnum.RUNNING:
-                # Leave room for the next token and EOS.
-                if len(_req.get_generation_prompt_ids(self.processing_class)) + 1 >= self.config.max_model_len:
+                if current_turns >= max_assistant_turns:
+                    break
+                prompt_ids, max_tokens = self._prepare_generation(_req)
+                if max_tokens <= 0:
                     finish_reason_type = FinishReasonTypeEnum.LENGTH
                     break
-                # Video support is not implemented yet
-                output = await engine_call(_req, request_sampling_params, image_data=image_data)
+                output = await engine_call(prompt_ids, max_tokens, request_sampling_params, image_data=image_data)
                 content = output["text"]
                 finish_reason_type = FinishReasonTypeEnum.from_str(output["meta_info"]["finish_reason"]["type"])
                 current_turns += 1
                 if finish_reason_type == FinishReasonTypeEnum.LENGTH:
-                    _req.add_assistant_message(self.processing_class, content)
                     break
-                else:
-                    if self._function_call_parser and self._function_call_parser.has_tool_call(content):
-                        finish_reason_type = FinishReasonTypeEnum.TOOL_CALL
-                        _req.state = AsyncRolloutRequestStateEnum.TOOL_CALLING
-                        try:
-                            normed_content, tool_calls = self._function_call_parser.parse_non_stream(content)
-                        except JSONDecodeError:
-                            normed_content = content
-                            tool_calls = []
-                        except AttributeError:
-                            normed_content = content
-                            tool_calls = []
-                        parsed_tool_calls = []
-                        for tool_call in tool_calls:
-                            function, has_decode_error = OpenAIFunctionCallSchema.from_openai_function_parsed_schema(
-                                OpenAIFunctionParsedSchema(
-                                    name=tool_call.name,
-                                    arguments=tool_call.parameters,
-                                )
-                            )
-                            # Drop the tool call if its arguments has decode error
-                            if has_decode_error:
-                                continue
-                            parsed_tool_calls.append(
-                                OpenAIFunctionToolCall(
-                                    id=str(tool_call.tool_index),
-                                    function=function,
-                                )
-                            )
-                        if len(parsed_tool_calls) > 0:
-                            _req.add_assistant_message(self.processing_class, normed_content, tool_calls=parsed_tool_calls)
-                        else:
-                            _req.add_assistant_message(self.processing_class, content)
-                            finish_reason_type = FinishReasonTypeEnum.STOP
-                            _req.state = AsyncRolloutRequestStateEnum.COMPLETED
-                            break
-                    else:
-                        _req.add_assistant_message(
-                            self.processing_class,
-                            content,
+
+                parsed_tool_calls = None
+                if self._function_call_parser and self._function_call_parser.has_tool_call(content):
+                    try:
+                        normed_content, tool_calls = self._function_call_parser.parse_non_stream(content)
+                    except (JSONDecodeError, AttributeError):
+                        normed_content, tool_calls = content, []
+                    parsed_tool_calls = []
+                    for tool_call in tool_calls:
+                        function, has_decode_error = OpenAIFunctionCallSchema.from_openai_function_parsed_schema(
+                            OpenAIFunctionParsedSchema(name=tool_call.name, arguments=tool_call.parameters)
                         )
-                        if _req.interaction_kwargs and user_turns < self.config.multi_turn.max_user_turns and current_turns < self.config.multi_turn.max_assistant_turns:
-                            _req.state = AsyncRolloutRequestStateEnum.INTERACTING
-                        else:
-                            break
+                        if not has_decode_error:
+                            parsed_tool_calls.append(
+                                OpenAIFunctionToolCall(id=str(tool_call.tool_index), function=function)
+                            )
+                    if parsed_tool_calls:
+                        content = normed_content
+
+                # Commit the complete sampled action before any environment side effects.
+                if not _req.add_assistant_message(
+                    self.processing_class,
+                    content,
+                    tool_calls=parsed_tool_calls or None,
+                    sampled_token_ids=output.get("token_ids"),
+                    assistant_suffix_ids=output.get("assistant_suffix_ids"),
+                ):
+                    finish_reason_type = FinishReasonTypeEnum.LENGTH
+                    break
+                if parsed_tool_calls:
+                    _req.state = AsyncRolloutRequestStateEnum.TOOL_CALLING
+                elif parsed_tool_calls is None and _req.interaction_kwargs and user_turns < max_user_turns:
+                    _req.state = AsyncRolloutRequestStateEnum.INTERACTING
+                else:
+                    finish_reason_type = FinishReasonTypeEnum.STOP
+                    break
             elif _req.state == AsyncRolloutRequestStateEnum.INTERACTING:
                 user_turns += 1
                 messages = [{"role": x.role, "content": x.content} for x in _req.messages]
@@ -211,20 +218,15 @@ class MultiTurnRolloutMixin:
                 step_provenance = metrics.get("rods_matchtir_v1_step") if isinstance(metrics, dict) else None
                 if isinstance(step_provenance, dict):
                     _req.add_matchtir_policy_step(step_provenance)
-                if should_terminate_sequence:
+                if should_terminate_sequence or current_turns >= max_assistant_turns or user_turns >= max_user_turns:
                     finish_reason_type = FinishReasonTypeEnum.STOP
-                    _req.state = AsyncRolloutRequestStateEnum.COMPLETED
                     break
-                else:
-                    _req.add_user_message(self.processing_class, content)
-                    if len(_req.input_ids) >= self.config.max_model_len:
-                        finish_reason_type = FinishReasonTypeEnum.STOP
-                        break
-                    else:
-                        _req.state = AsyncRolloutRequestStateEnum.RUNNING
-
-        if current_turns >= self.config.multi_turn.max_assistant_turns:
-            finish_reason_type = FinishReasonTypeEnum.STOP
+                if not _req.add_user_message(self.processing_class, content):
+                    finish_reason_type = FinishReasonTypeEnum.LENGTH
+                    break
+                _req.state = AsyncRolloutRequestStateEnum.RUNNING
+            else:
+                raise ValueError(f"Unexpected rollout request state: {_req.state}")
 
         # Calculate the reward for each tool
         async def calc_reward_and_release_fn(name: str, tool: BaseTool):
@@ -341,14 +343,12 @@ class MultiTurnRolloutMixin:
                 f"Request {req.request_id} has {len(req.input_ids)} tokens with "
                 f"max_model_len={self.config.max_model_len}"
             )
+            assert len(req.response_ids) <= self.config.response_length, (
+                f"Request {req.request_id} exceeded the configured response budget"
+            )
 
             prompt_ids.append(torch.tensor(req.prompt_ids, dtype=torch.int, device=tgt_device))
             response_ids.append(torch.tensor(req.response_ids, dtype=torch.int, device=tgt_device))
-            if len(req.response_ids) > self.config.response_length:
-                logger.warning(
-                    f"""{req.request_id=} has response_ids length {len(req.response_ids)}
-                    greater than max_response_len {self.config.response_length},\n{req=}"""
-                )
             prompt_attention_mask.append(torch.tensor(req.prompt_attention_mask, dtype=torch.int, device=tgt_device))
             response_attention_mask.append(torch.tensor(req.response_attention_mask, dtype=torch.int, device=tgt_device))
             prompt_position_ids.append(torch.tensor(req.prompt_position_ids, dtype=torch.int, device=tgt_device))

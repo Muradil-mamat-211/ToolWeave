@@ -6,7 +6,7 @@ runtime:
   roles:
     learner:
       nodes:
-        node-0: [0, 1, 2, 3]
+        node-0: [0, 1, 2, 3, 4]
       cpu_cores: 16
       ram_gib: 128
   ray:
@@ -26,7 +26,7 @@ runtime:
     multi_stage_wake_up: false
   fsdp:
     world_size: auto
-    sequence_parallel_size: 2
+    sequence_parallel_size: 1
     gradient_checkpointing: true
     activation_offload: false
     use_remove_padding: true

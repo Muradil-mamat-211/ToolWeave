@@ -3,7 +3,7 @@ assets:
   format_reward:
     kind: source
     path: ${machine.source_root}/code/AWorld-RL-stage1-worktree/EnvTuning/env_tuning/format_reward.py
-    sha256: 094a01e87093f6660e0b3ab87a9f908924a11c7d6e356b79d4735aaebd2660148
+    sha256: 94a01e87093f6660e0b3ab87a9f908924a11c7d6e356b79d4735aaebd2660148
   stage1_train_base_100:
     kind: dataset
     path: ${machine.data_root}/bfcl_stage1_train_base_100_shuffled_seed42.parquet

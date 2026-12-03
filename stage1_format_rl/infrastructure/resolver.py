@@ -10,6 +10,7 @@ from .assets import load_asset_specs
 from .integrations.generator import build_generator_config
 from .integrations.verl import build_verl_config
 from .loader import (
+    deep_merge,
     find_project_root,
     load_machine_config,
     load_yaml,
@@ -103,6 +104,11 @@ def resolve_profile(
     experiment = _layer(profile_path, profile, "experiment")
     experiment_path = resolve_relative_path(profile_path, profile["experiment"])
     base_verl = _layer(experiment_path, experiment, "base_verl") if "base_verl" in experiment else None
+    if "verl_overrides" in profile:
+        overrides = profile["verl_overrides"]
+        if not isinstance(overrides, Mapping):
+            raise ConfigError("profile.verl_overrides must be a mapping")
+        experiment = deep_merge(experiment, {"verl": overrides})
     if "output_bindings" in profile:
         overrides = profile["output_bindings"]
         if not isinstance(overrides, Mapping):

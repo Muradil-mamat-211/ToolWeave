@@ -313,6 +313,7 @@ class DataParallelPPOActor(BasePPOActor):
         micro_batch_size = data.meta_info["micro_batch_size"]
         temperature = data.meta_info["temperature"]  # temperature must be in the data.meta_info to avoid silent error
         use_dynamic_bsz = data.meta_info["use_dynamic_bsz"]
+        enforce_max_token_len = data.meta_info.get("enforce_max_token_len", False)
 
         def _get_micro_batches(data: DataProto) -> Tuple[list, list | None]:
             select_keys = ["responses", "input_ids", "attention_mask", "position_ids"]
@@ -323,7 +324,9 @@ class DataParallelPPOActor(BasePPOActor):
                 all_multi_modal_inputs_list = data.non_tensor_batch["multi_modal_inputs"]
                 if use_dynamic_bsz:
                     max_token_len = data.meta_info["max_token_len"] * self.ulysses_sequence_parallel_size
-                    rearranged_text_micro_batches, textual_indices = rearrange_micro_batches(batch=batch, max_token_len=max_token_len)
+                    rearranged_text_micro_batches, textual_indices = rearrange_micro_batches(
+                        batch=batch, max_token_len=max_token_len, enforce_max_token_len=enforce_max_token_len
+                    )
 
                     final_micro_batches_list = []
                     for i, text_mb_td in enumerate(rearranged_text_micro_batches):
@@ -340,7 +343,9 @@ class DataParallelPPOActor(BasePPOActor):
                     return micro_batches_dp, None
             elif use_dynamic_bsz:
                 max_token_len = data.meta_info["max_token_len"] * self.ulysses_sequence_parallel_size
-                micro_batches, indices = rearrange_micro_batches(batch=batch, max_token_len=max_token_len)
+                micro_batches, indices = rearrange_micro_batches(
+                    batch=batch, max_token_len=max_token_len, enforce_max_token_len=enforce_max_token_len
+                )
                 return micro_batches, indices
             else:
                 micro_batches = batch.split(micro_batch_size)

@@ -278,6 +278,7 @@ class RuntimeConfig:
     generator_gpu_memory_utilization: float
     generator_backend_concurrency: int
     generator_seed_workers: int
+    enforce_max_token_len: bool = False
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> "RuntimeConfig":
@@ -337,6 +338,7 @@ class RuntimeConfig:
             actor_optimizer_offload=bool(fsdp.get("actor_optimizer_offload", False)),
             reference_param_offload=bool(fsdp.get("reference_param_offload", False)),
             dynamic_batching=bool(batching.get("dynamic", True)),
+            enforce_max_token_len=bool(batching.get("enforce_max_token_len", False)),
             entropy_checkpointing=bool(batching.get("entropy_checkpointing", True)),
             entropy_from_logits_with_chunking=bool(batching.get("entropy_from_logits_with_chunking", True)),
             dataloader_num_workers=_nonnegative_int(data.get("dataloader_num_workers", 0), "runtime.data.dataloader_num_workers"),

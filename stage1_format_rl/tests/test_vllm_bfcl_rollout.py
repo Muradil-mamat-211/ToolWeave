@@ -135,19 +135,27 @@ def test_vllm_profiles_resolve_rollout_and_learner_settings(stage_root, stage, e
     data = resolved.effective_verl["data"]
     actor_rollout_ref = resolved.effective_verl["actor_rollout_ref"]
     rollout = actor_rollout_ref["rollout"]
+    use_strict_token_cap = stage == 3
     assert (rollout["name"], rollout["max_model_len"], rollout["max_num_seqs"], rollout["max_num_batched_tokens"]) == (
         "vllm", engine_token_limit, 64, engine_token_limit
     )
     assert rollout["gpu_memory_utilization"] == memory_utilization
     assert data["max_prompt_length"] == 8192
-    assert data["max_response_length"] == 10000
+    assert data["max_response_length"] == (24576 if stage == 3 else 10000)
     assert rollout["multi_turn"]["enable"] is True
     assert (resolved.topology.rollout_tp, resolved.topology.rollout_dp) == (1, 5)
     assert resolved.topology.learner_world_size == 5
     assert resolved.topology.cuda_visible_devices["learner"] == "0,1,2,3,4"
     assert resolved.hardware.nodes[0].gpu_memory_gib == 48
-    assert actor_rollout_ref["actor"]["ulysses_sequence_parallel_size"] == 1
-    assert actor_rollout_ref["actor"]["ppo_max_token_len_per_gpu"] == 20480
+    actor = actor_rollout_ref["actor"]
+    reference = actor_rollout_ref["ref"]
+    assert actor["ulysses_sequence_parallel_size"] == 1
+    assert actor["ppo_max_token_len_per_gpu"] == (32768 if stage == 3 else 20480)
+    logprob_budget = 32768 if stage == 3 else 65536
+    assert rollout["log_prob_max_token_len_per_gpu"] == reference["log_prob_max_token_len_per_gpu"] == logprob_budget
+    assert actor.get("ppo_enforce_max_token_len", False) is use_strict_token_cap
+    assert rollout.get("log_prob_enforce_max_token_len", False) is use_strict_token_cap
+    assert reference.get("log_prob_enforce_max_token_len", False) is use_strict_token_cap
     assert data["train_batch_size"] * rollout["n"] % resolved.topology.learner_world_size == 0
     assert actor_rollout_ref["model"]["enable_gradient_checkpointing"] is True
     assert actor_rollout_ref["ref"]["fsdp_config"]["param_offload"] is True
@@ -159,10 +167,14 @@ def test_stage1_format_reward_passes_asset_validation(stage_root):
     validate_assets({"format_reward": resolved.assets["format_reward"]})
 
 
-def make_rollout(rollout_class, stage_root, envtuning_root, overrides=None, tokenizer=None):
+def stage3_config(stage_root, envtuning_root, overrides=None):
     resolved = resolve_profile(stage_root / "configs/layers/profiles/stage3_vllm_5x48.yaml")
     default = OmegaConf.load(envtuning_root / "verl/verl/trainer/config/ppo_trainer.yaml")
-    config = OmegaConf.merge(default, resolved.effective_verl, overrides or {}).actor_rollout_ref.rollout
+    return OmegaConf.merge(default, resolved.effective_verl, overrides or {})
+
+
+def make_rollout(rollout_class, stage_root, envtuning_root, overrides=None, tokenizer=None):
+    config = stage3_config(stage_root, envtuning_root, overrides).actor_rollout_ref.rollout
     tokenizer = tokenizer or make_tokenizer()
     rollout = rollout_class("test-actor", config, tokenizer, SimpleNamespace(max_position_embeddings=32768))
     rollout.inference_engine.tokenizer = tokenizer
@@ -264,6 +276,63 @@ def score_retained_actions(rollout, result, ground_truth):
     result.non_tensor_batch["reward_model"] = np.array([{"ground_truth": ground_truth}], dtype=object)
     manager = BFCLRewardManager(rollout.processing_class, num_examine=0, compute_score=compute_score)
     return manager(result, return_dict=True)
+
+
+def test_stage3_full_length_rollout_reaches_the_actor_update(rollout_class, stage_root, envtuning_root, monkeypatch):
+    overrides = {"actor_rollout_ref": {"rollout": {"n": 1}}}
+    rollout = make_rollout(rollout_class, stage_root, envtuning_root, overrides)
+    config = stage3_config(stage_root, envtuning_root, overrides).actor_rollout_ref
+    tokenizer = rollout.processing_class
+    question = "Clarification needed."
+    initial_prompt = make_prompts(rollout, [question], [[]])
+    prompt_padding = config.rollout.prompt_length - initial_prompt.batch["input_ids"].size(1)
+    prompts = make_prompts(rollout, [question + "x" * prompt_padding], [[]])
+    assert prompts.batch["input_ids"].size(1) == 8192
+
+    reasoning = "<think>Information is missing. "
+    answer = "</think><answer>Please clarify.</answer>"
+    completion_size = len(tokenizer.encode(reasoning + answer, add_special_tokens=False)) + 1
+    rollout.inference_engine.responses = [reasoning + "x" * (24576 - completion_size) + answer]
+    result = rollout.generate_sequences(prompts)
+    assert result.batch["responses"].shape == (1, 24576)
+    assert result.batch["attention_mask"].sum().item() == 32768
+    assert result.non_tensor_batch["reward_scores"][0]["user_turn_rewards"] == [1.0]
+    completion = rollout.inference_engine.completions[0][0]
+    assert result.batch["responses"][0].tolist() == completion.token_ids
+    assert result.batch["loss_mask"][0, -24576:].all()
+
+    actor = object.__new__(dp_actor.DataParallelPPOActor)
+    actor.config = config.actor
+    actor.ulysses_sequence_parallel_size = config.actor.ulysses_sequence_parallel_size
+    actor.actor_module = torch.nn.Linear(1, 1, bias=False)
+    actor.actor_module.weight.detach().fill_(-1)
+    actor.actor_optimizer = torch.optim.AdamW(actor.actor_module.parameters(), lr=config.actor.optim.lr)
+    monkeypatch.setattr(dp_actor, "get_device_id", lambda: "cpu")
+    forward_lengths = []
+
+    def forward(micro_batch, temperature, calculate_entropy):
+        forward_lengths.append(int(micro_batch["attention_mask"].sum()))
+        assert torch.equal(micro_batch["input_ids"], result.batch["input_ids"])
+        log_probs = actor.actor_module.weight.expand_as(micro_batch["responses"])
+        return torch.zeros_like(log_probs), log_probs
+
+    actor._forward_micro_batch = forward
+    result.meta_info.update(temperature=1.0, multi_turn=True)
+    for name, settings in (("old_log_probs", config.rollout), ("ref_log_prob", config.ref)):
+        result.meta_info.update(
+            micro_batch_size=settings.log_prob_micro_batch_size_per_gpu,
+            max_token_len=settings.log_prob_max_token_len_per_gpu,
+            use_dynamic_bsz=settings.log_prob_use_dynamic_bsz,
+            enforce_max_token_len=settings.log_prob_enforce_max_token_len,
+        )
+        log_probs, _ = actor.compute_log_prob(result, calculate_entropy=name == "old_log_probs")
+        result.batch[name] = log_probs
+    result.batch["advantages"] = torch.ones_like(result.batch["old_log_probs"])
+    metrics = actor.update_policy(result)
+
+    assert forward_lengths == [32768, 32768, 32768]
+    assert metrics["actor/grad_norm"][0] > 0
+    assert actor.actor_module.weight.item() > -1
 
 
 @pytest.mark.parametrize("respect_token_limit", [True, False])

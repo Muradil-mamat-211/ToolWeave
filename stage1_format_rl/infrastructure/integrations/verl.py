@@ -119,4 +119,8 @@ def build_verl_config(
     dotted_set(config, "actor_rollout_ref.ref.log_prob_use_dynamic_bsz", runtime.dynamic_batching)
     dotted_set(config, "actor_rollout_ref.ref.entropy_from_logits_with_chunking", runtime.entropy_from_logits_with_chunking)
     dotted_set(config, "actor_rollout_ref.ref.fsdp_config.param_offload", runtime.reference_param_offload)
+    if runtime.enforce_max_token_len:
+        dotted_set(config, "actor_rollout_ref.actor.ppo_enforce_max_token_len", True)
+        dotted_set(config, "actor_rollout_ref.rollout.log_prob_enforce_max_token_len", True)
+        dotted_set(config, "actor_rollout_ref.ref.log_prob_enforce_max_token_len", True)
     return config

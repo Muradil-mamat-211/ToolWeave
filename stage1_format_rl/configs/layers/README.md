@@ -52,10 +52,14 @@ TP=1 vLLM replica with the following scheduler limits.
 | `max_num_batched_tokens` | 18192 | 32768 |
 | `gpu_memory_utilization` | 0.55 | 0.45 |
 
-The Stage 3 rollout caps each retained trajectory at 8192 prompt tokens plus
-10000 response tokens. The learner receives at most 18192 tokens per
-trajectory and uses an actor dynamic microbatch budget of 20480 tokens per
-GPU.
+The five-GPU Stage 3 profile sets `data.max_response_length` through
+`verl_overrides`. Together with 8192 prompt tokens, the 24576-token response
+budget allows a full 32768-token trajectory, following the public
+[EnvTuning Stage 3 configuration](https://github.com/inclusionAI/AWorld-RL/blob/main/EnvTuning/env_tuning/config/multi_turn_fc_grpo_stage3.yaml).
+The actor, old-policy log-probability, and reference log-probability stages
+use strict dynamic microbatches of up to 32768 effective tokens per GPU. The
+batcher keeps each trajectory intact and can pack shorter trajectories into
+the remaining token budget.
 
 The learner uses FSDP across five ranks with Ulysses SP set to 1. All three
 profiles also enable these learner settings.

@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import torch
+import pytest
 from tensordict import TensorDict
 
+from verl import DataProto
+from verl.utils.debug import performance
 from verl.utils.seqlen_balancing import rearrange_micro_batches
+from verl.workers.actor.dp_actor import DataParallelPPOActor
 
 
 def _batch(lengths: list[int], padded_length: int) -> TensorDict:
@@ -77,3 +81,36 @@ def test_strict_dynamic_packing_fails_if_one_trajectory_exceeds_cap() -> None:
         assert "single trajectory exceeds" in str(error)
     else:
         raise AssertionError("oversized trajectory must fail closed")
+
+
+def test_logprob_strict_batching_preserves_order_under_stage3_token_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(performance, "_get_current_mem_info", lambda: (0, 0, 0, 0))
+    lengths = [18000, 20000, 19000]
+    batch = _batch(lengths, padded_length=32768)
+    batch["input_ids"] = batch["trajectory_id"].expand(-1, 32768)
+    batch["position_ids"] = torch.arange(32768).expand(len(lengths), -1)
+    batch["responses"] = batch["input_ids"][:, -24576:]
+    data = DataProto(
+        batch=batch,
+        meta_info={
+            "micro_batch_size": 1,
+            "max_token_len": 32768,
+            "use_dynamic_bsz": True,
+            "enforce_max_token_len": True,
+            "temperature": 1.0,
+        },
+    )
+    actor = object.__new__(DataParallelPPOActor)
+    actor.actor_module = torch.nn.Identity()
+    actor.ulysses_sequence_parallel_size = 1
+    microbatch_lengths = []
+
+    def forward(micro_batch, temperature, calculate_entropy):
+        microbatch_lengths.append(int(micro_batch["attention_mask"].sum()))
+        return None, micro_batch["responses"].float()
+
+    actor._forward_micro_batch = forward
+    log_probs, _ = actor.compute_log_prob(data)
+
+    assert sorted(microbatch_lengths) == sorted(lengths)
+    assert torch.equal(log_probs, batch["responses"].float())

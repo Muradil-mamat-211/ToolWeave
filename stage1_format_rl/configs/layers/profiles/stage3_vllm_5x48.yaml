@@ -4,7 +4,7 @@ machine: ../../../../environment/machine.template.yaml
 experiment: ../experiment/stage3_rods_matchtir_v1.yaml
 assets: ../assets/stage3_reference.yaml
 hardware: ../hardware/portable_5x48gb.yaml
-runtime: ../runtime/vllm_5x48_training.yaml
+runtime: ../runtime/stage3_vllm_5x48_training.yaml
 output_bindings:
   trainer.experiment_name: stage3_vllm_5x48
   trainer.validation_data_dir: ${machine.outputs_root}/stage3_vllm_5x48/validation_outputs

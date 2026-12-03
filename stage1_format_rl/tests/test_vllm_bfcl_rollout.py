@@ -126,21 +126,29 @@ def rollout_class(monkeypatch, envtuning_root):
     return module.BFCLVLLMRollout
 
 
-@pytest.mark.parametrize("stage", [1, 2, 3])
-def test_vllm_profiles_resolve_rollout_and_learner_settings(stage_root, stage):
+@pytest.mark.parametrize(
+    ("stage", "engine_token_limit", "memory_utilization"),
+    [(1, 18192, 0.55), (2, 18192, 0.55), (3, 32768, 0.45)],
+)
+def test_vllm_profiles_resolve_rollout_and_learner_settings(stage_root, stage, engine_token_limit, memory_utilization):
     resolved = resolve_profile(stage_root / f"configs/layers/profiles/stage{stage}_vllm_5x48.yaml")
+    data = resolved.effective_verl["data"]
     actor_rollout_ref = resolved.effective_verl["actor_rollout_ref"]
     rollout = actor_rollout_ref["rollout"]
     assert (rollout["name"], rollout["max_model_len"], rollout["max_num_seqs"], rollout["max_num_batched_tokens"]) == (
-        "vllm", 18192, 64, 18192
+        "vllm", engine_token_limit, 64, engine_token_limit
     )
+    assert rollout["gpu_memory_utilization"] == memory_utilization
+    assert data["max_prompt_length"] == 8192
+    assert data["max_response_length"] == 10000
     assert rollout["multi_turn"]["enable"] is True
     assert (resolved.topology.rollout_tp, resolved.topology.rollout_dp) == (1, 5)
     assert resolved.topology.learner_world_size == 5
     assert resolved.topology.cuda_visible_devices["learner"] == "0,1,2,3,4"
     assert resolved.hardware.nodes[0].gpu_memory_gib == 48
     assert actor_rollout_ref["actor"]["ulysses_sequence_parallel_size"] == 1
-    assert resolved.effective_verl["data"]["train_batch_size"] * rollout["n"] % resolved.topology.learner_world_size == 0
+    assert actor_rollout_ref["actor"]["ppo_max_token_len_per_gpu"] == 20480
+    assert data["train_batch_size"] * rollout["n"] % resolved.topology.learner_world_size == 0
     assert actor_rollout_ref["model"]["enable_gradient_checkpointing"] is True
     assert actor_rollout_ref["ref"]["fsdp_config"]["param_offload"] is True
     assert actor_rollout_ref["actor"]["fsdp_config"]["optimizer_offload"] is True
@@ -195,8 +203,9 @@ def test_vllm_bfcl_generates_through_tool_feedback_and_next_query(rollout_class,
     config = rollout.config
     engine = rollout.inference_engine
     assert (engine.config["max_model_len"], engine.config["max_num_seqs"], engine.config["max_num_batched_tokens"]) == (
-        18192, 64, 18192
+        32768, 64, 32768
     )
+    assert engine.config["gpu_memory_utilization"] == 0.45
     prompts = make_prompts(
         rollout,
         ["Add one and two.", "Add four and five."],
@@ -210,12 +219,16 @@ def test_vllm_bfcl_generates_through_tool_feedback_and_next_query(rollout_class,
     assert len(result) == expected_size
     assert [len(inputs) for inputs, _ in engine.batches] == [expected_size] * 4
     initial_prompt_length = prompts.batch["input_ids"].size(1)
+    trajectory_limit = config.prompt_length + config.response_length
     for inputs, params in engine.batches:
         for prompt, sampling in zip(inputs, params):
             assert sampling.temperature == (0 if validate else 1.0)
             assert (sampling.top_k, sampling.top_p, sampling.n) == (-1, 1.0, 1)
             prompt_length = len(prompt["prompt_token_ids"])
-            assert sampling.max_tokens == min(10000 - (prompt_length - initial_prompt_length), 18192 - prompt_length)
+            used_response_tokens = prompt_length - initial_prompt_length
+            assert sampling.max_tokens == min(
+                config.response_length - used_response_tokens, trajectory_limit - prompt_length
+            )
     batch_text = [
         tokenizer.decode(inputs[0]["prompt_token_ids"])
         for inputs, _ in engine.batches

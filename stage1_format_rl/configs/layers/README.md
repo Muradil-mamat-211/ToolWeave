@@ -45,12 +45,17 @@ support.
 use five colocated learner and rollout ranks on one node. Each GPU runs one
 TP=1 vLLM replica with the following scheduler limits.
 
-| Per-replica setting | Value |
-|---|---:|
-| `max_model_len` | 18192 |
-| `max_num_seqs` | 64 |
-| `max_num_batched_tokens` | 18192 |
-| `gpu_memory_utilization` | 0.55 |
+| Per-replica setting | Stage 1 and 2 | Stage 3 |
+|---|---:|---:|
+| `max_model_len` | 18192 | 32768 |
+| `max_num_seqs` | 64 | 64 |
+| `max_num_batched_tokens` | 18192 | 32768 |
+| `gpu_memory_utilization` | 0.55 | 0.45 |
+
+The Stage 3 rollout caps each retained trajectory at 8192 prompt tokens plus
+10000 response tokens. The learner receives at most 18192 tokens per
+trajectory and uses an actor dynamic microbatch budget of 20480 tokens per
+GPU.
 
 The learner uses FSDP across five ranks with Ulysses SP set to 1. All three
 profiles also enable these learner settings.

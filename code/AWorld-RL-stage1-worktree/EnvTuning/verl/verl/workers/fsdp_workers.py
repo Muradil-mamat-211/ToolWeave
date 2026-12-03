@@ -448,8 +448,20 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
             log_gpu_memory_usage(f"Before building {rollout_name} rollout", logger=logger)
             local_path = copy_to_local(self.config.model.path, use_shm=self.config.model.get("use_shm", False))
             lora_kwargs = {"lora_kwargs": {"enable_lora": True, "max_loras": 1, "max_lora_rank": self._lora_rank}} if self._is_lora else {}
-            # lora_kwargs = {}
-            if vllm_mode == "customized":
+            if self.config.rollout.get("multi_turn", {}).get("enable", False):
+                if vllm_mode != "spmd" or self.config.rollout.mode != "sync":
+                    raise ValueError("BFCL vLLM rollout requires the synchronous SPMD engine")
+                from verl.workers.rollout.vllm_rollout.bfcl_rollout import BFCLVLLMRollout
+
+                rollout = BFCLVLLMRollout(
+                    model_path=local_path,
+                    config=self.config.rollout,
+                    tokenizer=self.tokenizer,
+                    model_hf_config=self.actor_model_config,
+                    trust_remote_code=trust_remote_code,
+                    **lora_kwargs,
+                )
+            elif vllm_mode == "customized":
                 rollout = vLLMRollout(actor_module=self.actor_module_fsdp, config=self.config.rollout, tokenizer=self.tokenizer, model_hf_config=self.actor_model_config, trust_remote_code=trust_remote_code, **lora_kwargs)
             elif vllm_mode == "spmd":
                 from verl.workers.rollout.vllm_rollout import vLLMAsyncRollout

@@ -1,0 +1,25 @@
+schema_version: toolweave.assets.v1
+assets:
+  format_reward:
+    kind: source
+    path: ${machine.source_root}/code/AWorld-RL-stage1-worktree/EnvTuning/env_tuning/format_reward.py
+    sha256: 094a01e87093f6660e0b3ab87a9f908924a11c7d6e356b79d4735aaebd2660148
+  stage1_train_base_100:
+    kind: dataset
+    path: ${machine.data_root}/bfcl_stage1_train_base_100_shuffled_seed42.parquet
+    sha256: d02122551606f616c5d9d6b2915113e8266872078906c58cdefbc97ea198bf5d
+    row_count: 100
+  stage1_stratified_val_100:
+    kind: dataset
+    path: ${machine.data_root}/val_100_stratified_seed42.parquet
+    sha256: 479f28404af7a878a637ae71b1f83911c614b38e00c8aa42217db975f88492cc
+    row_count: 100
+  qwen3_4b_model:
+    kind: model
+    path: ${machine.models_root}/Qwen3-4B
+    required_files:
+      config.json: null
+  stage1_interaction_config:
+    kind: framework_config
+    path: ${machine.source_root}/code/AWorld-RL-stage1-worktree/EnvTuning/env_tuning/config/multi_turn_fc_interaction_config.yaml
+    sha256: f0347c20add38b3413643641ff1cc0aea35f47e3e1a5a98ffb0ec1565fc6ac3c

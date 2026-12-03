@@ -266,6 +266,7 @@ class RuntimeConfig:
     reference_logprob_micro_batch_size_per_gpu: int
     reference_logprob_max_token_len_per_gpu: int
     rollout_max_num_batched_tokens: int
+    rollout_max_num_seqs: int | None
     rollout_max_model_len: int
     generator_enabled: bool
     generator_backend: str
@@ -303,6 +304,7 @@ class RuntimeConfig:
         ray_num_cpus = None if ray_num_cpus_raw == "auto" else _positive_int(ray_num_cpus_raw, "runtime.ray.num_cpus")
         rollout_dp_raw = rollout.get("data_parallel_size", "auto")
         rollout_replicas_raw = rollout.get("replicas", "auto")
+        rollout_max_num_seqs = rollout.get("max_num_seqs")
         fsdp_world_raw = fsdp.get("world_size", "auto")
         placement = str(ray.get("placement_strategy", "STRICT_PACK")).upper()
         if placement not in {"PACK", "STRICT_PACK", "SPREAD", "STRICT_SPREAD"}:
@@ -346,6 +348,7 @@ class RuntimeConfig:
             reference_logprob_micro_batch_size_per_gpu=_positive_int(batching.get("reference_logprob_micro_batch_size_per_gpu", 1), "runtime.batching.reference_logprob_micro_batch_size_per_gpu"),
             reference_logprob_max_token_len_per_gpu=_positive_int(batching.get("reference_logprob_max_token_len_per_gpu", 65536), "runtime.batching.reference_logprob_max_token_len_per_gpu"),
             rollout_max_num_batched_tokens=_positive_int(rollout.get("max_num_batched_tokens", 131072), "runtime.rollout.max_num_batched_tokens"),
+            rollout_max_num_seqs=(None if rollout_max_num_seqs is None else _positive_int(rollout_max_num_seqs, "runtime.rollout.max_num_seqs")),
             rollout_max_model_len=_positive_int(rollout.get("max_model_len", 32768), "runtime.rollout.max_model_len"),
             generator_enabled=bool(generator.get("enabled", False)),
             generator_backend=str(generator.get("backend", "vllm_openai")),

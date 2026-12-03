@@ -1,0 +1,9 @@
+schema_version: toolweave.experiment.v1
+base_verl: ../../stage2_qwen3_4b_k16_base_progress_batch20_plain_env.yaml
+
+asset_bindings:
+  custom_reward_function.path: progress_reward
+  data.train_files: stage1_train_base_100
+  data.val_files: stage2_base_val_100
+  actor_rollout_ref.model.path: stage1_step25_model
+  actor_rollout_ref.rollout.multi_turn.interaction_config_path: stage2_interaction_config

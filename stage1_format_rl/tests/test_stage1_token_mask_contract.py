@@ -71,8 +71,7 @@ def test_padding_uses_zero_loss_mask(envtuning_root):
         / "verl"
         / "workers"
         / "rollout"
-        / "sglang_rollout"
-        / "sglang_rollout.py"
+        / "multi_turn.py"
     ).read_text()
     assert "response_loss_mask = pad_sequence_to_length(response_loss_mask, self.config.response_length, 0)" in source
 

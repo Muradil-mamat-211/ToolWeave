@@ -101,7 +101,14 @@ def resolve_profile(
     topology = build_topology_plan(hardware, runtime)
     assets = load_asset_specs(_layer(profile_path, profile, "assets"), machine)
     experiment = _layer(profile_path, profile, "experiment")
-    effective = build_verl_config(experiment, assets, machine, runtime, topology)
+    experiment_path = resolve_relative_path(profile_path, profile["experiment"])
+    base_verl = _layer(experiment_path, experiment, "base_verl") if "base_verl" in experiment else None
+    if "output_bindings" in profile:
+        overrides = profile["output_bindings"]
+        if not isinstance(overrides, Mapping):
+            raise ConfigError("profile.output_bindings must be a mapping")
+        experiment["output_bindings"] = {**experiment.get("output_bindings", {}), **overrides}
+    effective = build_verl_config(experiment, assets, machine, runtime, topology, base_verl=base_verl)
     generator_raw = (
         _layer(profile_path, profile, "generator") if profile.get("generator") else None
     )

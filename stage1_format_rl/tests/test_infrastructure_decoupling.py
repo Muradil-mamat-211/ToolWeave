@@ -481,6 +481,7 @@ def test_existing_ray_address_is_runtime_owned(tmp_path: Path) -> None:
         _plan(hardware_raw, runtime_raw)
 
 
+@pytest.mark.parametrize("bfcl_vllm", [False, True])
 @pytest.mark.parametrize(
     ("address", "expected"),
     [
@@ -492,6 +493,7 @@ def test_ray_init_consumes_local_or_existing_runtime_config(
     monkeypatch: pytest.MonkeyPatch,
     address: str | None,
     expected: dict[str, object],
+    bfcl_vllm: bool,
 ) -> None:
     calls: list[dict[str, object]] = []
 
@@ -527,6 +529,9 @@ def test_ray_init_consumes_local_or_existing_runtime_config(
             "trainer": {"profile_steps": []},
         }
     )
+    if bfcl_vllm:
+        config.actor_rollout_ref = {"rollout": {"name": "vllm", "multi_turn": {"enable": True}}}
+        monkeypatch.setenv("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     main_ppo_module.run_ppo(config)
     assert len(calls) == 1
     for key, value in expected.items():
@@ -535,3 +540,9 @@ def test_ray_init_consumes_local_or_existing_runtime_config(
         assert "num_cpus" not in calls[0]
     else:
         assert "address" not in calls[0]
+    env_vars = calls[0]["runtime_env"]["env_vars"]
+    if bfcl_vllm:
+        assert env_vars["VLLM_USE_V1"] == "0"
+        assert env_vars["PYTORCH_CUDA_ALLOC_CONF"] == "expandable_segments:False"
+    else:
+        assert "VLLM_USE_V1" not in env_vars

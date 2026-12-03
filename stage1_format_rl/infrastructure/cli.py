@@ -87,7 +87,7 @@ def build_role_environment(
     if resources is None or not visible:
         raise ConfigError(f"runtime role {role!r} has no assigned GPU resources")
     threads = max(1, resources.cpu_cores // max(1, resources.gpu_count))
-    return {
+    env = {
         "CUDA_VISIBLE_DEVICES": visible,
         "OMP_NUM_THREADS": str(threads),
         "MKL_NUM_THREADS": str(threads),
@@ -117,6 +117,9 @@ def build_role_environment(
         "TOOLWEAVE_GENERATOR_TP": str(resolved.topology.generator_tp),
         "TOOLWEAVE_GENERATOR_DP": str(resolved.topology.generator_dp),
     }
+    if resolved.runtime.rollout_max_num_seqs is not None:
+        env["TOOLWEAVE_ROLLOUT_MAX_NUM_SEQS"] = str(resolved.runtime.rollout_max_num_seqs)
+    return env
 
 
 def _resolve(args: argparse.Namespace) -> ResolvedProjectConfig:

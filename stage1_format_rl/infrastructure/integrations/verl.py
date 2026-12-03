@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
 from typing import Any, Mapping
 
-from ..loader import dotted_set, expand_templates
+from ..loader import deep_merge, dotted_set, expand_templates
 from ..models import AssetSpec, ConfigError, MachineConfig, RuntimeConfig, TopologyPlan
 
 
@@ -26,6 +25,7 @@ _FORBIDDEN_EXPERIMENT_FIELDS = (
     "actor_rollout_ref.rollout.name",
     "actor_rollout_ref.rollout.tensor_model_parallel_size",
     "actor_rollout_ref.rollout.gpu_memory_utilization",
+    "actor_rollout_ref.rollout.max_num_seqs",
     "actor_rollout_ref.rollout.multi_stage_wake_up",
     "actor_rollout_ref.rollout.log_prob_use_dynamic_bsz",
     "actor_rollout_ref.ref.log_prob_use_dynamic_bsz",
@@ -51,10 +51,12 @@ def build_verl_config(
     machine: MachineConfig,
     runtime: RuntimeConfig,
     plan: TopologyPlan,
+    *,
+    base_verl: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the effective veRL config without inspecting host hardware."""
 
-    raw_verl = experiment.get("verl")
+    raw_verl = experiment.get("verl", {} if base_verl is not None else None)
     if not isinstance(raw_verl, Mapping):
         raise ConfigError("experiment must contain a verl mapping")
     for key in _FORBIDDEN_EXPERIMENT_FIELDS:
@@ -62,7 +64,7 @@ def build_verl_config(
             raise ConfigError(
                 f"experiment layer illegally owns runtime/topology field {key}"
             )
-    config: dict[str, Any] = deepcopy(dict(raw_verl))
+    config = deep_merge(base_verl or {}, raw_verl)
 
     bindings = experiment.get("asset_bindings", {})
     if not isinstance(bindings, Mapping):
@@ -107,6 +109,8 @@ def build_verl_config(
     dotted_set(config, "actor_rollout_ref.rollout.multi_stage_wake_up", runtime.rollout_multi_stage_wake_up)
     dotted_set(config, "actor_rollout_ref.rollout.log_prob_use_dynamic_bsz", runtime.dynamic_batching)
     dotted_set(config, "actor_rollout_ref.rollout.max_num_batched_tokens", runtime.rollout_max_num_batched_tokens)
+    if runtime.rollout_max_num_seqs is not None:
+        dotted_set(config, "actor_rollout_ref.rollout.max_num_seqs", runtime.rollout_max_num_seqs)
     dotted_set(config, "actor_rollout_ref.rollout.max_model_len", runtime.rollout_max_model_len)
     dotted_set(config, "actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu", runtime.rollout_logprob_micro_batch_size_per_gpu)
     dotted_set(config, "actor_rollout_ref.rollout.log_prob_max_token_len_per_gpu", runtime.rollout_logprob_max_token_len_per_gpu)

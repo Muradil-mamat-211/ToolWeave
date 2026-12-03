@@ -1,0 +1,25 @@
+schema_version: toolweave.assets.v1
+assets:
+  progress_reward:
+    kind: source
+    path: ${machine.source_root}/stage1_format_rl/rewards/rods_stage2_progress_reward.py
+    sha256: 0c91a692b105e3c89bebe5e64f6d665e2f1f9af2ba678faeb45c5c19f8195f16
+  stage1_train_base_100:
+    kind: dataset
+    path: ${machine.data_root}/bfcl_stage1_train_base_100_shuffled_seed42.parquet
+    sha256: d02122551606f616c5d9d6b2915113e8266872078906c58cdefbc97ea198bf5d
+    row_count: 100
+  stage2_base_val_100:
+    kind: dataset
+    path: ${machine.data_root}/checkpoint_gate_eval/val_base_100.parquet
+    sha256: 5f1908c1f2766a5aea38d0a3cbc32f3fe39e132adc372b907c0e49301fa5f664
+    row_count: 100
+  stage1_step25_model:
+    kind: model
+    path: ${machine.artifacts_root}/gate_vs_base/merged/global_step_25
+    required_files:
+      config.json: null
+  stage2_interaction_config:
+    kind: framework_config
+    path: ${machine.source_root}/code/AWorld-RL-stage1-worktree/EnvTuning/env_tuning/config/multi_turn_fc_interaction_config_stage2.yaml
+    sha256: 878d1d6367bd2b7024bb66b224ab472c0586b3222edc4ab0df99a462cf17e853

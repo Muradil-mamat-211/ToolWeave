@@ -49,6 +49,16 @@ def run_ppo(config) -> None:
                 }
             }
         }
+        rollout = OmegaConf.select(config, "actor_rollout_ref.rollout", default={})
+        if rollout.get("name") == "vllm" and rollout.get("multi_turn", {}).get("enable", False):
+            # The colocated FSDP sharding manager uses the in-process V0 worker.
+            env_vars = ray_kwargs["runtime_env"]["env_vars"]
+            env_vars["VLLM_USE_V1"] = "0"
+            allocator_config = os.environ.get("PYTORCH_CUDA_ALLOC_CONF", "")
+            if "expandable_segments:True" in allocator_config:
+                env_vars["PYTORCH_CUDA_ALLOC_CONF"] = allocator_config.replace(
+                    "expandable_segments:True", "expandable_segments:False"
+                )
         ray_address = config.ray_init.get("address", None)
         if ray_address:
             # An existing cluster owns its CPU inventory; passing num_cpus with

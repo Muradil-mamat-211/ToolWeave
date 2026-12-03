@@ -1,0 +1,9 @@
+schema_version: toolweave.experiment.v1
+base_verl: ../../stage1_qwen3_4b_k16_retrain_batch20.yaml
+
+asset_bindings:
+  custom_reward_function.path: format_reward
+  data.train_files: stage1_train_base_100
+  data.val_files: stage1_stratified_val_100
+  actor_rollout_ref.model.path: qwen3_4b_model
+  actor_rollout_ref.rollout.multi_turn.interaction_config_path: stage1_interaction_config

@@ -39,6 +39,52 @@ can attach to an existing single-node Ray runtime. Any learner assignment that
 spans nodes fails closed; no YAML flag can claim unimplemented multi-node
 support.
 
+## vLLM rollout on four 48 GiB GPUs
+
+`stage1_vllm_4x48.yaml`, `stage2_vllm_4x48.yaml`, and `stage3_vllm_4x48.yaml`
+use four colocated learner and rollout ranks on one node. Each GPU runs one
+TP=1 vLLM replica with the following scheduler limits.
+
+| Per-replica setting | Value |
+|---|---:|
+| `max_model_len` | 18192 |
+| `max_num_seqs` | 64 |
+| `max_num_batched_tokens` | 18192 |
+| `gpu_memory_utilization` | 0.55 |
+
+All three profiles also enable these FSDP learner settings.
+
+| Setting | Effective veRL field | Value |
+|---|---|:---:|
+| Actor gradient checkpointing | `actor_rollout_ref.model.enable_gradient_checkpointing` | `true` |
+| Reference model parameter CPU offload | `actor_rollout_ref.ref.fsdp_config.param_offload` | `true` |
+| Actor optimizer state CPU offload | `actor_rollout_ref.actor.fsdp_config.optimizer_offload` | `true` |
+
+The actor recomputes checkpointed activations during backpropagation. FSDP
+offloads the reference parameters to CPU. The actor loads AdamW states onto
+the GPU for the policy update and returns them to CPU afterward.
+
+The profiles use vLLM's synchronous external launcher and the V0 engine for
+FSDP weight synchronization. Install vLLM 0.8.5.post1 in the learner environment
+with the CUDA/PyTorch build for the target GPUs. The trainer sets
+`VLLM_USE_V1=0` for its Ray workers. [vLLM 0.8.5.post1](https://github.com/vllm-project/vllm/releases/tag/v0.8.5.post1)
+
+BFCL feedback, reward scores and Stage 3 policy token spans pass through the
+existing multi-turn path. From the ToolWeave root, select the desired stage
+and resolve or launch it with the existing machine and asset paths.
+
+```bash
+profile=stage1_format_rl/configs/layers/profiles/stage3_vllm_4x48.yaml
+python -m stage1_format_rl.infrastructure.cli --profile "$profile" resolve
+ALLOW_RODS_MATCHTIR_STAGE3_TRAINING=1 \
+  python -m stage1_format_rl.infrastructure.cli --profile "$profile" launch --execute
+```
+
+Each profile has its own checkpoint directory. The Stage 3 profile writes
+boundary seeds and reads validated candidates under
+`${TOOLWEAVE_ARTIFACTS_ROOT}/stage3_vllm_4x48_queues`. A separate synthesis
+process can use those queue paths.
+
 Historical monolithic YAML files under `stage1_format_rl/configs/` are retained
 as reference/qualification snapshots. Their machine paths are environment
 resolved, but the portable Stage 3 interface is the layered profile system.

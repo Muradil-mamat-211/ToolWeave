@@ -140,7 +140,7 @@ algorithm:
   # the adaptive controller only applies on the reward side).
   use_kl_in_reward: true
   loss_agg_mode: seq-mean-token-mean
-  kl_penalty: kl
+  kl_penalty: low_var_kl
   kl_ctrl:
     type: adaptive
     kl_coef: 0.1

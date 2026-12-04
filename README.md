@@ -226,7 +226,7 @@ Q_i=
 S_i^{\mathrm{Stage1}}=I_i^{\mathrm{tool}}(F_i+Q_i).
 $$
 
-The Stage 1 score lies in `[0,2]`. It measures parser-compatible behavior and executable attempted calls; it is not a fixed-denominator task-completion rate. Empty denominators return zero. The scalar score is group-normalized across the 16 rollouts of each prompt. This stage uses the audited reward-side adaptive KL controller (`initial beta = 0.1`, target `0.1`, horizon `10,000`).
+The Stage 1 score lies in `[0,2]`. It measures parser-compatible behavior and executable attempted calls; it is not a fixed-denominator task-completion rate. Empty denominators return zero. The scalar score is group-normalized across the 16 rollouts of each prompt. The current Stage 1 training configuration uses the `low_var_kl` (K3) estimator in the reward with adaptive KL control (`initial beta = 0.1`, target `0.1`, horizon `10,000`).
 
 ToolWeave's diagnostic-code semantics follow the public EnvTuning implementation used by this project. Where downstream prose is ambiguous, the executable upstream implementation is treated as the implementation reference.
 

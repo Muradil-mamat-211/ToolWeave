@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# RODS Stage 1 retrain (batch 20, adaptive KL) launcher.
+# RODS Stage 1 retrain launcher with batch size 20 and actor-loss K3.
 #
 #   bash run_stage1_retrain_batch20.sh --preflight   # 环境/路径/磁盘检查，不碰 GPU
 #   bash run_stage1_retrain_batch20.sh --smoke       # 2 步 GPU smoke（显存+稳定性）
@@ -138,7 +138,7 @@ run_full() {
         echo "Refusing: tmux session '$SESSION' already running (防止重复启动)."
         exit 3
     fi
-    echo "== Full training (batch 20, adaptive KL) =="
+    echo "== Full training (batch 20, actor-loss K3) =="
     report_resume
     mkdir -p "$CKPT_DIR"
     ( cd "$AWORLD/EnvTuning" && \

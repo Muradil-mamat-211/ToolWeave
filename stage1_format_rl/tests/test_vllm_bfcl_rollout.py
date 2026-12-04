@@ -149,6 +149,10 @@ def test_vllm_profiles_resolve_rollout_and_learner_settings(stage_root, stage, e
     assert resolved.hardware.nodes[0].gpu_memory_gib == 48
     actor = actor_rollout_ref["actor"]
     reference = actor_rollout_ref["ref"]
+    assert actor["use_kl_loss"] is True
+    assert actor["kl_loss_type"] == "low_var_kl"
+    assert actor["kl_loss_coef"] == 0.01
+    assert resolved.effective_verl["algorithm"]["use_kl_in_reward"] is False
     assert actor["ulysses_sequence_parallel_size"] == 1
     assert actor["ppo_max_token_len_per_gpu"] == (32768 if stage == 3 else 20480)
     logprob_budget = 32768 if stage == 3 else 65536

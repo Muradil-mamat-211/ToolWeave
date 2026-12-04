@@ -1,51 +1,51 @@
 #!/usr/bin/env bash
-# Stage 2 real smoke test: 4 Base prompts x K=16, ONE trainer step, no checkpoint.
+# Stage 2 validation smoke test with one Base prompt per learner rank.
 # Verifies the 12 required points (progress reward, is_augmented, KL, loss, etc.).
 set -Eeuo pipefail
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/_machine.sh"
-AWORLD="$WORKSPACE/code/AWorld-RL-stage1-worktree"
-STAGE_ROOT="$WORKSPACE/stage1_format_rl"
-CONFIG_DIR="$STAGE_ROOT/configs"
-CONFIG_NAME="stage2_qwen3_4b_k16_base_progress_batch20_plain_env"
-SMOKE_DIR="$TOOLWEAVE_ARTIFACTS_ROOT/gpu_smoke/stage2_smoke"
-LOG_FILE="$TOOLWEAVE_LOGS_ROOT/stage2_smoke.log"
-TMP_ROOT="$TOOLWEAVE_SHORT_TEMP_ROOT/stage2-smoke"
-MODEL_PATH="$TOOLWEAVE_ARTIFACTS_ROOT/gate_vs_base/merged/global_step_25"
-SMOKE_DATA="$TOOLWEAVE_DATA_ROOT/checkpoint_gate_eval/smoke_base4.parquet"
+PROFILE="${TOOLWEAVE_STAGE2_PROFILE:-$STAGE_ROOT/configs/layers/profiles/stage2_vllm_5x48.yaml}"
+SMOKE_DIR="$TOOLWEAVE_ARTIFACTS_ROOT/gpu_smoke/stage2_vllm_5x48_val"
+LOG_FILE="$TOOLWEAVE_LOGS_ROOT/stage2_val_smoke.log"
+TMP_ROOT="$TOOLWEAVE_SHORT_TEMP_ROOT/stage2-vllm-5x48-val-smoke"
+SMOKE_DATA="$SMOKE_DIR/prompts.parquet"
+
+toolweave_activate_conda
+toolweave_apply_topology learner "$PROFILE" --training-config
+CONFIG_DIR="$(dirname -- "$TOOLWEAVE_TRAINING_CONFIG")"
+CONFIG_NAME="$(basename -- "$TOOLWEAVE_TRAINING_CONFIG" .yaml)"
+SMOKE_BATCH_SIZE="$TOOLWEAVE_LEARNER_WORLD_SIZE"
 
 # --- 1. plain-env assertion + tool module paths ---
 echo "== [1] plain-env assertion =="
 "$TOOLWEAVE_PYTHON" "$STAGE_ROOT/scripts/verify_stage2_plain_env.py"
 
-# --- 2. prepare 4 Base prompts data file (from val_base_100, first 4) ---
-"$TOOLWEAVE_PYTHON" - <<PYEOF
-import pandas as pd
-src="$TOOLWEAVE_DATA_ROOT/checkpoint_gate_eval/val_base_100.parquet"
-df=pd.read_parquet(src).head(4)
-assert len(df)==4 and df['data_source'].nunique()==1, "must be 4 Base prompts"
-df.to_parquet("$SMOKE_DATA", index=False)
-print("smoke data: 4 Base prompts -> $SMOKE_DATA")
-PYEOF
-
-# --- 3. environment + launch one step, no checkpoint ---
-toolweave_activate_conda
-export PYTHONPATH="$AWORLD/EnvTuning:$AWORLD/EnvTuning/verl${PYTHONPATH:+:$PYTHONPATH}"
-toolweave_apply_topology learner
+# --- 2. prepare the environment and validation prompts ---
 export TOKENIZERS_PARALLELISM=true
 export NCCL_P2P_DISABLE=1 NCCL_SHM_DISABLE=0 NCCL_IB_DISABLE=1 NCCL_DEBUG=WARN NCCL_TIMEOUT=3600
 export PYTHONUNBUFFERED=1
 unset PYTORCH_CUDA_ALLOC_CONF
 toolweave_safe_rm_rf "$TMP_ROOT" "$SMOKE_DIR"
-mkdir -p "$TMP_ROOT/ray" "$TMP_ROOT/triton" "$SMOKE_DIR"
+mkdir -p "$TMP_ROOT/ray" "$TMP_ROOT/triton" "$SMOKE_DIR" "$TOOLWEAVE_LOGS_ROOT"
 export TRITON_CACHE_DIR="$TMP_ROOT/triton"; export RAY_TMPDIR="$TMP_ROOT/ray"; export TMPDIR="$TMP_ROOT"
 
-echo "== [2] launching Stage 2 smoke: 4 prompts x K=16, 1 step, no ckpt =="
+"$TOOLWEAVE_PYTHON" - "$TOOLWEAVE_DATA_ROOT/checkpoint_gate_eval/val_base_100.parquet" "$SMOKE_DATA" "$SMOKE_BATCH_SIZE" <<'PYEOF'
+import sys
+
+import pandas as pd
+
+source, output, count = sys.argv[1:]
+prompts = pd.read_parquet(source).head(int(count))
+assert len(prompts) == int(count) and prompts["data_source"].nunique() == 1
+prompts.to_parquet(output, index=False)
+PYEOF
+
+echo "== [2] launching Stage 2 smoke: $SMOKE_BATCH_SIZE prompts x K=16, 1 step, no ckpt =="
 ( cd "$AWORLD/EnvTuning" && \
-  python -m verl.trainer.main_ppo \
+  "$TOOLWEAVE_PYTHON" -m verl.trainer.main_ppo \
     --config-path="$CONFIG_DIR" --config-name="$CONFIG_NAME" \
     data.train_files="$SMOKE_DATA" \
-    data.train_batch_size=4 \
-    actor_rollout_ref.actor.ppo_mini_batch_size=4 \
+    "data.train_batch_size=$SMOKE_BATCH_SIZE" \
+    "actor_rollout_ref.actor.ppo_mini_batch_size=$SMOKE_BATCH_SIZE" \
     trainer.total_training_steps=1 \
     trainer.save_freq=-1 \
     trainer.test_freq=-1 \

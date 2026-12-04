@@ -277,6 +277,11 @@ def command_generator_daemon(args: argparse.Namespace) -> int:
 def command_shell_env(args: argparse.Namespace) -> int:
     resolved = _resolve(args)
     values = build_role_environment(resolved, args.role)
+    if args.training_config:
+        config_path = _runtime_config_path(resolved)
+        _write_yaml(config_path, resolved.effective_verl)
+        values["TOOLWEAVE_TRAINING_CONFIG"] = str(config_path)
+        values["TOOLWEAVE_TRAINING_CHECKPOINT_DIR"] = resolved.effective_verl["trainer"]["default_local_dir"]
     for name, value in values.items():
         print(f"export {name}={shlex.quote(value)}")
     return 0
@@ -317,6 +322,10 @@ def build_parser() -> argparse.ArgumentParser:
         "shell-env", help="emit role-specific process environment as shell exports"
     )
     shell_env.add_argument("--role", required=True)
+    shell_env.add_argument(
+        "--training-config", action="store_true",
+        help="write the resolved training YAML and export its path and checkpoint directory",
+    )
     shell_env.set_defaults(handler=command_shell_env)
     return parser
 

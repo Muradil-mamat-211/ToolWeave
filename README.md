@@ -115,36 +115,32 @@ The public repository separates portable source/configuration from machine-local
    download mechanism. Once the environment exists locally, generator-server
    and generator-daemon commands invoke that interpreter directly.
 
-3. Resolve and validate the formal Stage 3 reference profile:
+3. Select the profile for the training stage on the five-GPU node. The Stage 1,
+   Stage 2, and Stage 3 profiles use `stage1_vllm_5x48.yaml`,
+   `stage2_vllm_5x48.yaml`, and `stage3_vllm_5x48.yaml`, respectively. For
+   example, resolve and preflight Stage 3.
 
    ```bash
-   python -m stage1_format_rl.infrastructure.cli \
-     --profile stage1_format_rl/configs/layers/profiles/stage3_reference.yaml \
-     resolve
-
-   python -m stage1_format_rl.infrastructure.cli \
-     --profile stage1_format_rl/configs/layers/profiles/stage3_reference.yaml \
+   profile=stage1_format_rl/configs/layers/profiles/stage3_vllm_5x48.yaml
+   python -m stage1_format_rl.infrastructure.cli --profile "$profile" resolve
+   python -m stage1_format_rl.infrastructure.cli --profile "$profile" \
      preflight --check-assets --observe-hardware
    ```
 
 4. Inspect the generated launch without starting training:
 
    ```bash
-   python -m stage1_format_rl.infrastructure.cli \
-     --profile stage1_format_rl/configs/layers/profiles/stage3_reference.yaml \
-     launch
+   python -m stage1_format_rl.infrastructure.cli --profile "$profile" launch
    ```
 
    `launch` is a dry run by default. Execution is intentionally explicit and guard-protected:
 
    ```bash
    ALLOW_RODS_MATCHTIR_STAGE3_TRAINING=1 \
-   python -m stage1_format_rl.infrastructure.cli \
-     --profile stage1_format_rl/configs/layers/profiles/stage3_reference.yaml \
-     launch --execute
+   python -m stage1_format_rl.infrastructure.cli --profile "$profile" launch --execute
    ```
 
-The reference profile targets the audited 2×96 GiB topology. Hardware, runtime placement, assets, algorithm settings, and qualification requirements remain separate layers; see the [layered configuration guide](stage1_format_rl/configs/layers/README.md) and [infrastructure documentation](docs/infrastructure-decoupling.md).
+The [layered configuration guide](stage1_format_rl/configs/layers/README.md) lists the five-GPU launchers and runtime settings. Use the [formal reference profile](stage1_format_rl/configs/layers/profiles/stage3_reference.yaml) to reproduce the audited 2×96 GiB run.
 
 ## Method
 

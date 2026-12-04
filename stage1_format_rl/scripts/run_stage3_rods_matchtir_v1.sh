@@ -12,7 +12,8 @@ else
     source "$SOURCE_ROOT/environment/env.template.sh"
 fi
 
-PROFILE="${TOOLWEAVE_STAGE3_PROFILE:-$SOURCE_ROOT/stage1_format_rl/configs/layers/profiles/stage3_reference.yaml}"
+cd "$SOURCE_ROOT"
+PROFILE="${TOOLWEAVE_STAGE3_PROFILE:-$SOURCE_ROOT/stage1_format_rl/configs/layers/profiles/stage3_vllm_5x48.yaml}"
 CLI=("$TOOLWEAVE_PYTHON" -m stage1_format_rl.infrastructure.cli --profile "$PROFILE")
 
 case "${1:---verify}" in

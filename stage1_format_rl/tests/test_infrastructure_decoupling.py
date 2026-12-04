@@ -174,6 +174,39 @@ def test_alternate_topology_launcher_dry_run(tmp_path: Path) -> None:
     assert payload["topology"]["rollout_dp"] == 4
 
 
+@pytest.mark.parametrize(
+    ("stage", "launcher"),
+    [
+        (1, "run_stage1_retrain_batch20.sh"),
+        (2, "run_stage2_base_progress.sh"),
+        (3, "run_stage3_rods_matchtir_v1.sh"),
+    ],
+)
+def test_default_training_launcher_uses_its_five_gpu_profile(
+    tmp_path: Path, stage: int, launcher: str
+) -> None:
+    profile_name = f"stage{stage}_vllm_5x48.yaml"
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "TOOLWEAVE_PROFILE": str(REFERENCE_PROFILE),
+        **_environment(tmp_path),
+    }
+    result = subprocess.run(
+        ["bash", str(ROOT / "stage1_format_rl/scripts" / launcher), "--dry-run"],
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    payload = json.loads(result.stdout)
+    config_path = Path(payload["resolved_verl_config"])
+    assert config_path.name == profile_name
+    assert payload["topology"]["learner_world_size"] == 5
+    expected = _resolve(LAYERS / "profiles" / profile_name, tmp_path)
+    assert load_yaml(config_path) == expected.effective_verl
+
+
 def test_single_gpu_profile_uses_a_matching_hardware_inventory(tmp_path: Path) -> None:
     resolved = _resolve(SINGLE_GPU_PROFILE, tmp_path)
     assert resolved.hardware.total_gpus == 1

@@ -84,8 +84,21 @@ BFCL feedback. BFCL scores a complete retained action, including the action
 at the turn limit. The learner reuses the vLLM-sampled token IDs for its
 log-probabilities and masks delimiters and feedback out of the actor loss.
 
-From the ToolWeave root, select the desired stage and resolve or launch it
-with the existing machine and asset paths.
+The training launchers default to their corresponding five-GPU profiles.
+Use `--dry-run` to write the resolved veRL configuration before launch.
+
+| Stage | Launcher under `stage1_format_rl/scripts/` |
+|---|---|
+| 1 | `run_stage1_retrain_batch20.sh` |
+| 2 | `run_stage2_base_progress.sh` |
+| 3 | `run_stage3_rods_matchtir_v1.sh` |
+
+The Stage 1 and 2 smoke runs use five prompts with 16 rollouts each, giving
+16 trajectories per learner rank. Use `TOOLWEAVE_STAGE1_PROFILE`,
+`TOOLWEAVE_STAGE2_PROFILE`, or `TOOLWEAVE_STAGE3_PROFILE` to select a different
+profile for the corresponding launcher.
+
+The CLI also accepts a profile directly.
 
 ```bash
 profile=stage1_format_rl/configs/layers/profiles/stage3_vllm_5x48.yaml

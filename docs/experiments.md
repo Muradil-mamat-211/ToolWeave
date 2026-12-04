@@ -184,7 +184,7 @@ The runtime-interaction credit implementation passes the complete public CPU sui
 <details>
 <summary>Audited Stage 3 formal-training configuration</summary>
 
-The current portable formal launch contract is the layered [`stage3_reference.yaml`](../stage1_format_rl/configs/layers/profiles/stage3_reference.yaml) profile. The public [monolithic configuration](../stage1_format_rl/configs/stage3_rods_matchtir_v1_training_branch.yaml) is retained only as a compatibility/reference artifact.
+The audited formal training run uses the layered [`stage3_reference.yaml`](../stage1_format_rl/configs/layers/profiles/stage3_reference.yaml) profile. The public [monolithic configuration](../stage1_format_rl/configs/stage3_rods_matchtir_v1_training_branch.yaml) records its historical settings.
 
 | Setting | Stage 3 |
 |---|---|

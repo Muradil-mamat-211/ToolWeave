@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared machine-local bootstrap for historical qualification scripts.
+# Shared machine-local bootstrap for ToolWeave launchers.
 
 _toolweave_script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 _toolweave_source_root="$(cd "$_toolweave_script_dir/../.." && pwd -P)"
@@ -30,9 +30,10 @@ toolweave_activate_conda() {
 
 toolweave_apply_topology() {
     local role="${1:?toolweave_apply_topology requires a runtime role}"
+    local profile="${2:-$TOOLWEAVE_PROFILE}"
     local exports
     exports="$("$TOOLWEAVE_PYTHON" -m stage1_format_rl.infrastructure.cli \
-        --profile "$TOOLWEAVE_PROFILE" shell-env --role "$role")" || return
+        --profile "$profile" shell-env --role "$role" "${@:3}")" || return
     eval "$exports"
 }
 

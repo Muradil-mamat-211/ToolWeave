@@ -8,6 +8,9 @@ runtime: ../runtime/stage3_vllm_5x48_training.yaml
 verl_overrides:
   data:
     max_response_length: 24576
+  trainer:
+    test_freq: 1
+    save_freq: 5
 output_bindings:
   trainer.experiment_name: stage3_vllm_5x48
   trainer.validation_data_dir: ${machine.outputs_root}/stage3_vllm_5x48/validation_outputs

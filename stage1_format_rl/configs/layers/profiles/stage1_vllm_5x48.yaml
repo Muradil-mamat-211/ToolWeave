@@ -5,6 +5,9 @@ experiment: ../experiment/stage1_format_rl.yaml
 assets: ../assets/stage1_training.yaml
 hardware: ../hardware/portable_5x48gb.yaml
 runtime: ../runtime/vllm_5x48_training.yaml
+verl_overrides:
+  trainer:
+    test_freq: 1
 output_bindings:
   trainer.experiment_name: stage1_vllm_5x48
   trainer.validation_data_dir: ${machine.outputs_root}/stage1_vllm_5x48/validation_outputs

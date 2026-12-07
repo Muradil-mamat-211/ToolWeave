@@ -154,8 +154,8 @@ def test_vllm_profiles_resolve_rollout_and_learner_settings(stage_root, stage, e
     assert actor["kl_loss_coef"] == 0.01
     assert resolved.effective_verl["algorithm"]["use_kl_in_reward"] is False
     assert actor["ulysses_sequence_parallel_size"] == 1
-    assert actor["ppo_max_token_len_per_gpu"] == (32768 if stage == 3 else 20480)
-    logprob_budget = 32768 if stage == 3 else 65536
+    assert actor["ppo_max_token_len_per_gpu"] == engine_token_limit
+    logprob_budget = engine_token_limit if stage == 3 else 4 * engine_token_limit
     assert rollout["log_prob_max_token_len_per_gpu"] == reference["log_prob_max_token_len_per_gpu"] == logprob_budget
     assert actor.get("ppo_enforce_max_token_len", False) is use_strict_token_cap
     assert rollout.get("log_prob_enforce_max_token_len", False) is use_strict_token_cap

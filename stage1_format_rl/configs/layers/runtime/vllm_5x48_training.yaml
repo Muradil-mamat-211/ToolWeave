@@ -39,8 +39,8 @@ runtime:
     entropy_checkpointing: true
     entropy_from_logits_with_chunking: true
     actor_micro_batch_size_per_gpu: 2
-    actor_max_token_len_per_gpu: 20480
+    actor_max_token_len_per_gpu: 18192
     rollout_logprob_micro_batch_size_per_gpu: 1
-    rollout_logprob_max_token_len_per_gpu: 65536
+    rollout_logprob_max_token_len_per_gpu: 72768
     reference_logprob_micro_batch_size_per_gpu: 1
-    reference_logprob_max_token_len_per_gpu: 65536
+    reference_logprob_max_token_len_per_gpu: 72768
